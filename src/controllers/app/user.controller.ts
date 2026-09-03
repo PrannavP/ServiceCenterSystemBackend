@@ -142,7 +142,7 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
             return;
         };
 
-        const token = generateJWTToken(user.id, user.user_type);
+        const token = generateJWTToken(user.id, user.user_type, user.service_center_id);
 
         res.status(200).json({
             success: true,
@@ -152,6 +152,7 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
                     id: user.id, 
                     username: user.username,
                     user_type: user.user_type,
+                    service_center_id: user.service_center_id,
                     force_password_change: user.force_password_change || false
                 }
             },
@@ -286,10 +287,8 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
 
 export const createServiceCenter = async (req: Request, res: Response): Promise<void> => {
     try {
-        const { username, email, password, full_name, phone } = req.body;
-        
-        // Ensure user is admin (you would normally get this from req.user set by auth middleware)
-        // For now, since the admin dashboard calls this, we'll assume it's protected by middleware.
+        const authUser = (req as any).user;
+        const { username, email, password, full_name, phone, user_type } = req.body;
         
         if (!username || !email || !password || !full_name) {
             res.status(400).json({
@@ -300,7 +299,23 @@ export const createServiceCenter = async (req: Request, res: Response): Promise<
             return;
         }
 
-        // Check if user already exists
+        // Logic based on creator's role
+        let roleToCreate = 'front_office';
+        let serviceCenterId = authUser.service_center_id;
+
+        if (authUser.user_type === 'masteradmin') {
+            // masteradmin creates a new service center admin
+            roleToCreate = 'admin'; 
+            serviceCenterId = null; // will be set to their own ID after insert
+        } else if (authUser.user_type === 'admin') {
+            // admin can create front_office or admin in their own center
+            roleToCreate = user_type || 'front_office';
+            if (roleToCreate === 'masteradmin') roleToCreate = 'admin'; // security check
+        } else {
+            res.status(403).json({ success: false, message: "Unauthorized to create users.", error_code: "1" });
+            return;
+        }
+
         const checkQuery = `SELECT id FROM app.tbl_user WHERE lower(username) = lower($1) OR lower(email) = lower($2)`;
         const checkResult = await db.query(checkQuery, [username.trim(), email.trim()]);
         
@@ -319,7 +334,7 @@ export const createServiceCenter = async (req: Request, res: Response): Promise<
             INSERT INTO app.tbl_user (
                 username, email, password_hash, full_name, phone, user_type, force_password_change, is_active, created_at, updated_at
             ) VALUES (
-                $1, $2, $3, $4, $5, 'service_center', true, true, NOW(), NOW()
+                $1, $2, $3, $4, $5, $6, true, true, NOW(), NOW()
             ) RETURNING id;
         `;
         
@@ -328,20 +343,29 @@ export const createServiceCenter = async (req: Request, res: Response): Promise<
             email.trim(), 
             hashedPassword, 
             full_name.trim(), 
-            phone?.trim() || null
+            phone?.trim() || null,
+            roleToCreate
         ]);
+
+        const newUserId = insertResult.rows[0].id;
+        
+        if (authUser.user_type === 'masteradmin') {
+            await db.query(`UPDATE app.tbl_user SET service_center_id = $1 WHERE id = $1`, [newUserId]);
+        } else {
+            await db.query(`UPDATE app.tbl_user SET service_center_id = $1 WHERE id = $2`, [serviceCenterId, newUserId]);
+        }
 
         res.status(201).json({
             success: true,
-            message: "Service center account created successfully. They will be forced to change their password on first login.",
-            data: { id: insertResult.rows[0].id },
+            message: "User account created successfully.",
+            data: { id: newUserId },
             error_code: "0"
         });
     } catch (error) {
-        console.log("Error creating service center:", error);
+        console.log("Error creating user:", error);
         res.status(500).json({
             success: false,
-            message: "Failed to create service center account.",
+            message: "Failed to create user account.",
             error_code: "1"
         });
     }
@@ -349,12 +373,29 @@ export const createServiceCenter = async (req: Request, res: Response): Promise<
 
 export const getUsers = async (req: Request, res: Response): Promise<void> => {
     try {
-        const queryText = `
-            SELECT id, username, email, full_name, phone, user_type, is_active, created_at 
+        const authUser = (req as any).user;
+        let queryText = `
+            SELECT id, username, email, full_name, phone, user_type, is_active, created_at, service_center_id 
             FROM app.tbl_user 
-            ORDER BY created_at DESC
         `;
-        const result = await db.query(queryText);
+        const queryParams: any[] = [];
+        
+        if (authUser.user_type !== 'masteradmin') {
+            queryText += ` WHERE service_center_id = $1 AND id != $2 `;
+            queryParams.push(authUser.service_center_id, authUser.id);
+        } else if (req.query.service_center_id) {
+            queryText += ` WHERE service_center_id = $1 AND id != $1 `;
+            queryParams.push(Number(req.query.service_center_id));
+        } else {
+            // Masteradmin only sees the main center admins (owners) to manage them,
+            // or they see everyone? Let's just show everyone for masteradmin, or only owners:
+            // "service_center_id = id" means they are the owner/center itself.
+            queryText += ` WHERE service_center_id = id AND user_type = 'admin' `;
+        }
+        
+        queryText += ` ORDER BY created_at DESC`;
+
+        const result = await db.query(queryText, queryParams);
         
         res.status(200).json({
             success: true,
@@ -403,8 +444,16 @@ export const updateServiceCenter = async (req: Request, res: Response): Promise<
         const authUser = (req as any).user;
         const targetId = req.params.id;
         
-        // Only admin can update other users, otherwise user must update themselves
-        if (authUser.user_type !== 'admin' && authUser.id.toString() !== targetId) {
+        if (authUser.user_type === 'masteradmin') {
+            // Masteradmin can update any service center (where id = service_center_id)
+        } else if (authUser.user_type === 'admin') {
+            // Admin can only update users within their own center
+            const check = await db.query(`SELECT service_center_id FROM app.tbl_user WHERE id = $1`, [targetId]);
+            if (check.rows.length === 0 || check.rows[0].service_center_id !== authUser.service_center_id) {
+                res.status(403).json({ success: false, message: "Unauthorized to update this user", error_code: "1" });
+                return;
+            }
+        } else if (authUser.id.toString() !== targetId) {
             res.status(403).json({ success: false, message: "Unauthorized to update this user", error_code: "1" });
             return;
         }

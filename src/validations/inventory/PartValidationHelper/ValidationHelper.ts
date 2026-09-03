@@ -29,12 +29,29 @@ export async function validatePart(
         };
     }
 
-    const duplicateNameQuery = isForUpdate
+    if (dto.initial_stock !== undefined && (isNaN(dto.initial_stock) || dto.initial_stock < 0)) {
+        errors.push("Initial stock must be a non-negative number.");
+    }
+
+    if (dto.initial_rate !== undefined && (isNaN(dto.initial_rate) || dto.initial_rate < 0)) {
+        errors.push("Initial rate must be a non-negative number.");
+    }
+
+    if (errors.length > 0) {
+        return {
+            isValid: false,
+            statusCode: 400,
+            errors
+        };
+    }
+
+        const duplicateNameQuery = isForUpdate
         ? `
             SELECT COUNT(*) AS count
             FROM inv.tbl_part
             WHERE lower(name) = lower($1)
               AND is_active
+              AND is_deleted = false
               AND id <> $2
         `
         : `
@@ -42,6 +59,7 @@ export async function validatePart(
             FROM inv.tbl_part
             WHERE lower(name) = lower($1)
               AND is_active
+              AND is_deleted = false
         `;
 
     const duplicateNameParams = isForUpdate
@@ -67,6 +85,7 @@ export async function validatePart(
             FROM inv.tbl_part
             WHERE lower(part_number) = lower($1)
               AND is_active
+              AND is_deleted = false
               AND id <> $2
         `
         : `
@@ -74,6 +93,7 @@ export async function validatePart(
             FROM inv.tbl_part
             WHERE lower(part_number) = lower($1)
               AND is_active
+              AND is_deleted = false
         `;
 
     const duplicatePartNumberParams = isForUpdate

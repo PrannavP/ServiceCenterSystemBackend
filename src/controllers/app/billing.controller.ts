@@ -5,7 +5,9 @@ import { ValidateBill } from "../../validations/app/BillingValidationHelper/Vali
                 
 
 export const createBill = async (req: Request, res: Response): Promise<void> => {
-    const created_by = (req as any).user?.id;
+    const authUser = (req as any).user;
+    const created_by = authUser.id;
+    const service_center_id = authUser.service_center_id;
     
     try {
 
@@ -96,16 +98,24 @@ export const createBill = async (req: Request, res: Response): Promise<void> => 
                     vehicle_number,
                     payment_method,
                     created_by,
-                    updated_by
+                    updated_by,
+                    service_center_id
                 )
                 VALUES
-                ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
+                ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10)
                 RETURNING *
             )
 
-            INSERT INTO app.tbl_bill_log
-
-            SELECT * FROM cte_insert
+            INSERT INTO app.tbl_bill_log (
+                uid, id, jobcard_id, jobcard_uid, customer_name, customer_address, 
+                static_vehicle_type_id, static_vehicle_id, vehicle_number, payment_method, 
+                print_count, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+            )
+            SELECT 
+                uid, id, jobcard_id, jobcard_uid, customer_name, customer_address, 
+                static_vehicle_type_id, static_vehicle_id, vehicle_number, payment_method, 
+                print_count, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+            FROM cte_insert
 
             RETURNING *;
             `,
@@ -118,7 +128,8 @@ export const createBill = async (req: Request, res: Response): Promise<void> => 
                 jobCard.static_vehicle_id,
                 jobCard.vehicle_registration_number,
                 payment_method,
-                created_by
+                created_by,
+                service_center_id
             ]
         );
 
@@ -189,9 +200,14 @@ export const createBill = async (req: Request, res: Response): Promise<void> => 
                 RETURNING *
             )
 
-            INSERT INTO app.tbl_bill_detail_log
-
-            SELECT * FROM cte_insert;
+            INSERT INTO app.tbl_bill_detail_log (
+                uid, id, bill_id, bill_uid, item_name, quantity, rate, total, tax_percentage, 
+                tax_amount, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+            )
+            SELECT 
+                uid, id, bill_id, bill_uid, item_name, quantity, rate, total, tax_percentage, 
+                tax_amount, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+            FROM cte_insert;
             `,
             [
                 bill.id,
@@ -523,9 +539,9 @@ export const billList = async (req: Request, res: Response): Promise<void> => {
         let tenantFilter = "";
         const queryParams: any[] = [];
         
-        if (user.user_type !== 'admin') {
+        if (user.user_type !== 'masteradmin') {
             tenantFilter = " AND service_center_id = $1 ";
-            queryParams.push(user.id);
+            queryParams.push(user.service_center_id);
         } else if (req.query.service_center_id) {
             tenantFilter = " AND service_center_id = $1 ";
             queryParams.push(Number(req.query.service_center_id));

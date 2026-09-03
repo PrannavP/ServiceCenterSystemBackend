@@ -7,9 +7,9 @@ export const getDashboardSummary = async (req: Request, res: Response): Promise<
         let tenantFilter = "";
         const queryParams: any[] = [];
         
-        if (user.user_type !== 'admin') {
+        if (user.user_type !== 'masteradmin') {
             tenantFilter = " AND service_center_id = $1 ";
-            queryParams.push(user.id);
+            queryParams.push(user.service_center_id);
         } else if (req.query.service_center_id) {
             tenantFilter = " AND service_center_id = $1 ";
             queryParams.push(Number(req.query.service_center_id));

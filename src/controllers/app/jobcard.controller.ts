@@ -6,11 +6,13 @@ import { CreateUpdateJobCardDTO, JobCardSettlementDTO } from '../../interfaces/a
 export const createJobCard = async (req: Request, res: Response): Promise<void> => {
     const authUser = (req as any).user;
     let created_by = authUser.id;
-    let service_center_id = authUser.user_type === 'admin' && req.body.service_center_id ? req.body.service_center_id : authUser.id;
+    let service_center_id = authUser.user_type === 'masteradmin' && req.body.service_center_id ? req.body.service_center_id : authUser.service_center_id;
 
     if(req.body.fromApp === true){
         created_by = req.body.created_by;
-        service_center_id = req.body.created_by;
+        // From app, we should probably still rely on authUser's service_center_id 
+        // to prevent spoofing, unless they pass it. Let's use authUser.service_center_id
+        service_center_id = authUser.service_center_id;
     }
 
     try {
@@ -89,16 +91,27 @@ export const createJobCard = async (req: Request, res: Response): Promise<void> 
                     problems,
                     remarks,
                     created_by,
+                    updated_by,
                     service_center_id
                 )
                 VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13
                 )
                 RETURNING *
             ),
             cte_log AS (
-                INSERT INTO app.tbl_jobcard_log
-                SELECT * FROM cte_insert
+                INSERT INTO app.tbl_jobcard_log (
+                    uid, id, customer_name, customer_address, static_vehicle_type_id, static_vehicle_id, 
+                    vehicle_registration_number, odometer_reading, fuel_quantity, chasis_number, 
+                    contact_number, problems, remarks, is_active, is_deleted, created_at, updated_at, 
+                    created_by, updated_by, is_settled
+                )
+                SELECT 
+                    uid, id, customer_name, customer_address, static_vehicle_type_id, static_vehicle_id, 
+                    vehicle_registration_number, odometer_reading, fuel_quantity, chasis_number, 
+                    contact_number, problems, remarks, is_active, is_deleted, created_at, updated_at, 
+                    created_by, updated_by, is_settled
+                FROM cte_insert
             )
             SELECT * FROM cte_insert;
         `;
@@ -170,12 +183,12 @@ export const createJobCard = async (req: Request, res: Response): Promise<void> 
             message: "Created job card successfully"
         });
 
-    } catch (err) {
-        console.error(err);
-
-        res.status(400).json({
+    } catch (error: any) {
+        console.error("Error creating job card:", error);
+        res.status(500).json({
             success: false,
-            message: "Could not create job card.",
+            message: "Failed to create job card.",
+            error: error.message,
             error_code: "1"
         });
     }
@@ -269,14 +282,14 @@ export const updateJobCard = async (req: Request, res: Response): Promise<void> 
                     continue;
                 }
 
-                
-                const freedQty = committedMap.get(detail.part_id) ?? 0;
-                const effectiveAvailable = stock.available_qty + freedQty;
+                const freedQty = Number(committedMap.get(detail.part_id) ?? 0);
+                const effectiveAvailable = Number(stock.available_qty) + freedQty;
+                const requestedQty = Number(detail.quantity);
 
-                if (detail.quantity > effectiveAvailable) {
+                if (requestedQty > effectiveAvailable) {
                     stockErrors.push(
                         `"${stock.part_name}" has only ${effectiveAvailable} unit(s) available, ` +
-                        `but ${detail.quantity} was requested.`
+                        `but ${requestedQty} was requested.`
                     );
                 }
             }
@@ -313,8 +326,18 @@ export const updateJobCard = async (req: Request, res: Response): Promise<void> 
                 RETURNING *
             ),
             cte_log AS (
-                INSERT INTO app.tbl_jobcard_log
-                SELECT * FROM cte_update
+                INSERT INTO app.tbl_jobcard_log (
+                    uid, id, customer_name, customer_address, static_vehicle_type_id, static_vehicle_id, 
+                    vehicle_registration_number, odometer_reading, fuel_quantity, chasis_number, 
+                    contact_number, problems, remarks, is_active, is_deleted, created_at, updated_at, 
+                    created_by, updated_by, is_settled
+                )
+                SELECT 
+                    uid, id, customer_name, customer_address, static_vehicle_type_id, static_vehicle_id, 
+                    vehicle_registration_number, odometer_reading, fuel_quantity, chasis_number, 
+                    contact_number, problems, remarks, is_active, is_deleted, created_at, updated_at, 
+                    created_by, updated_by, is_settled
+                FROM cte_update
             )
             SELECT * FROM cte_update;
         `;
@@ -388,8 +411,14 @@ export const updateJobCard = async (req: Request, res: Response): Promise<void> 
                     RETURNING *
                 ),
                 cte_log AS (
-                    INSERT INTO app.tbl_jobcard_detail_log
-                    SELECT * FROM cte_insert
+                    INSERT INTO app.tbl_jobcard_detail_log (
+                        uid, id, jobcard_id, jobcard_uid, part_id, quantity, rate, total,
+                        is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                    )
+                    SELECT 
+                        uid, id, jobcard_id, jobcard_uid, part_id, quantity, rate, total,
+                        is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                    FROM cte_insert
                 )
                 SELECT * FROM cte_insert;
             `;
@@ -415,7 +444,8 @@ export const updateJobCard = async (req: Request, res: Response): Promise<void> 
         res.status(400).json({
             success: false,
             message: "Could not update job card.",
-            error_code: "1"
+            error_code: "1",
+            error: err.message
         });
     }
 };
@@ -467,9 +497,9 @@ export const jobCardList = async (req: Request, res: Response): Promise<void> =>
         let tenantFilter = "";
         const queryParams: any[] = [];
         
-        if (user.user_type !== 'admin') {
+        if (user.user_type !== 'masteradmin') {
             tenantFilter = " AND service_center_id = $1 ";
-            queryParams.push(user.id);
+            queryParams.push(user.service_center_id);
         } else if (req.query.service_center_id) {
             tenantFilter = " AND service_center_id = $1 ";
             queryParams.push(Number(req.query.service_center_id));
@@ -520,13 +550,14 @@ export const loadddl = async (req: Request, res: Response): Promise<void> => {
     try {
         const queryText = `
             SELECT
-                part_id AS id,
-                part_name AS label,
-                rate,
-                available_qty
-            FROM inv.vw_part_current_stock
-            -- WHERE available_qty > 0
-            ORDER BY part_name
+                v.part_id AS id,
+                v.part_name AS label,
+                v.rate,
+                v.available_qty
+            FROM inv.vw_part_current_stock v
+            JOIN inv.tbl_part p ON p.id = v.part_id
+            WHERE p.is_active = true AND p.is_deleted = false
+            ORDER BY v.part_name
         `;
 
         const result = await db.query(queryText);

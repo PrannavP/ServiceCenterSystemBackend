@@ -14,5 +14,7 @@ export interface CreateUpdatePartDTO {
     id?: number;
     name: string;
     part_number: string;
-    is_active: boolean
-};
+    is_active: boolean;
+    initial_stock?: number;
+    initial_rate?: number;
+}

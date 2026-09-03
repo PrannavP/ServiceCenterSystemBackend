@@ -1,12 +1,8 @@
+require('dotenv').config();
 const { Pool } = require('pg');
 
 const pool = new Pool({
-  host: '13.232.223.104',
-  port: 5432,
-  database: 'ServiceCentreDb',
-  user: 'servicecenter_user',
-  password: 'service_center',
-  ssl: { rejectUnauthorized: false },
+  connectionString: process.env.DATABASE_URL,
   connectionTimeoutMillis: 10000,
 });
 

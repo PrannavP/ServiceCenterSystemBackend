@@ -14,7 +14,7 @@ import authenticationMiddleware from "../../middlewares/authMiddleware.js";
 
 const router = Router();
 
-router.post("/create", createJobCard);
+router.post("/create", authenticationMiddleware, createJobCard);
 
 router.post("/update/:id", authenticationMiddleware, updateJobCard);
 

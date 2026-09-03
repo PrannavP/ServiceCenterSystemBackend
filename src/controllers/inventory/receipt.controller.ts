@@ -4,7 +4,9 @@ import { validateReceipt } from '../../validations/inventory/ReceiptValidationHe
 import { CreateUpdateReceiptDTO } from '../../interfaces/inventory/receipt/receipt.interface.js';
 
 export const createReceipt = async (req: Request, res: Response): Promise<void> => {
-    const created_by = (req as any).user?.id;
+    const authUser = (req as any).user;
+    const created_by = authUser.id;
+    const service_center_id = authUser.service_center_id;
     
     try{
         const { remarks, number, is_active, detail } = req.body
@@ -38,7 +40,8 @@ export const createReceipt = async (req: Request, res: Response): Promise<void> 
                     number,
                     is_active,
                     created_by,
-                    updated_by
+                    updated_by,
+                    service_center_id
                 )
                 VALUES (
                     $1,
@@ -46,13 +49,17 @@ export const createReceipt = async (req: Request, res: Response): Promise<void> 
                     $3,
                     true,
                     $4,
-                    $4
+                    $4,
+                    $5
                 )
                 RETURNING *
             ),
             cte_log AS (
-                INSERT INTO inv.tbl_receipt_log
-                SELECT *
+                INSERT INTO inv.tbl_receipt_log (
+                    uid, id, transaction_date, remarks, number, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                )
+                SELECT 
+                    uid, id, transaction_date, remarks, number, is_active, is_deleted, created_at, updated_at, created_by, updated_by
                 FROM cte_insert
             )
             SELECT *
@@ -60,7 +67,7 @@ export const createReceipt = async (req: Request, res: Response): Promise<void> 
         `;
 
         const masterResult = await db.query(insertMasterTableQuery, [
-            current_datetime, dto.remarks?.trim(), dto.number?.trim(), created_by
+            current_datetime, dto.remarks?.trim(), dto.number?.trim(), created_by, service_center_id
         ]);
 
         const recepit = masterResult.rows[0];
@@ -300,9 +307,9 @@ export const receiptList = async (req: Request, res: Response): Promise<void> =>
         let tenantFilter = "";
         const queryParams: any[] = [];
         
-        if (user.user_type !== 'admin') {
+        if (user.user_type !== 'masteradmin') {
             tenantFilter = " AND service_center_id = $1 ";
-            queryParams.push(user.id);
+            queryParams.push(user.service_center_id);
         } else if (req.query.service_center_id) {
             tenantFilter = " AND service_center_id = $1 ";
             queryParams.push(Number(req.query.service_center_id));

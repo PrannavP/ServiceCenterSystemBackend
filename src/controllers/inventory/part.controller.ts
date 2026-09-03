@@ -5,15 +5,19 @@ import { validatePart } from '../../validations/inventory/PartValidationHelper/V
 import { CreateUpdatePartDTO } from '../../interfaces/inventory/parts/part.interface.js';
 
 export const createPart = async (req: Request, res: Response): Promise<void> => {
-    const created_by = (req as any).user?.id;
+    const authUser = (req as any).user;
+    const created_by = authUser.id;
+    const service_center_id = authUser.service_center_id;
     
     try{
-        const { name, part_number, is_active } = req.body;
+        const { name, part_number, is_active, initial_stock, initial_rate } = req.body;
 
         const dto: CreateUpdatePartDTO = {
-            name: req.body.name,
-            part_number: req.body.part_number,
-            is_active: req.body.is_active
+            name,
+            part_number,
+            is_active,
+            initial_stock: initial_stock !== undefined && initial_stock !== null && initial_stock !== "" ? Number(initial_stock) : 0,
+            initial_rate: initial_rate !== undefined && initial_rate !== null && initial_rate !== "" ? Number(initial_rate) : 0
         };
 
         const validation = await validatePart(db, dto, false);
@@ -29,18 +33,55 @@ export const createPart = async (req: Request, res: Response): Promise<void> => 
         }
 
         const queryText = `
-            WITH cte_insert AS (
-                INSERT INTO inv.tbl_part (name, part_number, is_active, created_by, created_at)
-                VALUES ($1, $2, $3, $4, NOW())
+            WITH cte_part_insert AS (
+                INSERT INTO inv.tbl_part (name, part_number, is_active, created_by, service_center_id, created_at)
+                VALUES ($1, $2, $3, $4, $5, NOW())
                 RETURNING *
             ),
-            cte_log AS (
-                INSERT INTO inv.tbl_part_log SELECT * FROM cte_insert
+            cte_part_log AS (
+                INSERT INTO inv.tbl_part_log (
+                    uid, id, name, part_number, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                )
+                SELECT 
+                    uid, id, name, part_number, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                FROM cte_part_insert
+            ),
+            cte_receipt_insert AS (
+                INSERT INTO inv.tbl_receipt (transaction_date, remarks, number, is_active, created_by, updated_by, service_center_id)
+                SELECT NOW(), 'Initial Stock via Part Creation', 'SYS-INIT-STOCK-' || p.id, true, $4, $4, $5
+                FROM cte_part_insert p
+                WHERE $6::numeric > 0
+                RETURNING *
+            ),
+            cte_receipt_log AS (
+                INSERT INTO inv.tbl_receipt_log (uid, id, transaction_date, remarks, number, is_active, is_deleted, created_at, updated_at, created_by, updated_by)
+                SELECT uid, id, transaction_date, remarks, number, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                FROM cte_receipt_insert
+            ),
+            cte_detail_insert AS (
+                INSERT INTO inv.tbl_receipt_detail (receipt_id, receipt_uid, part_id, quantity, rate, total, created_by, updated_by)
+                SELECT r.id, r.uid, p.id, $6::numeric, $7::numeric, ($6::numeric * $7::numeric), $4, $4
+                FROM cte_receipt_insert r
+                CROSS JOIN cte_part_insert p
+                RETURNING *
+            ),
+            cte_detail_log AS (
+                INSERT INTO inv.tbl_receipt_detail_log (uid, id, receipt_id, receipt_uid, part_id, quantity, rate, total, is_active, is_deleted, created_at, updated_at, created_by, updated_by)
+                SELECT uid, id, receipt_id, receipt_uid, part_id, quantity, rate, total, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                FROM cte_detail_insert
             )
-            SELECT * FROM cte_insert;
+            SELECT * FROM cte_part_insert;
         `;
 
-        const result = await db.query<PartRow>(queryText, [name, part_number, is_active, created_by]);
+        const result = await db.query<PartRow>(queryText, [
+            name, 
+            part_number, 
+            is_active, 
+            created_by, 
+            service_center_id, 
+            dto.initial_stock, 
+            dto.initial_rate
+        ]);
 
         res.status(201).json({ success: true, data: result.rows[0], error_code: "0", message: "Part created successfully" });
     }catch(err){
@@ -52,7 +93,12 @@ export const createPart = async (req: Request, res: Response): Promise<void> => 
 export const getPartById = async (req: Request, res: Response): Promise<void> => {
     try{
         const { id } = req.params;
-        const queryText = 'SELECT * FROM inv.tbl_part WHERE id = $1';
+        const queryText = `
+            SELECT p.*, COALESCE(s.available_qty, 0) as initial_stock, COALESCE(s.rate, 0) as initial_rate
+            FROM inv.tbl_part p
+            LEFT JOIN inv.vw_part_current_stock s ON s.part_id = p.id
+            WHERE p.id = $1
+        `;
     
         const result = await db.query<PartRow>(queryText, [Number(id)]);
     
@@ -74,14 +120,26 @@ export const updatePart = async (req: Request, res: Response): Promise<void> => 
     try{
         const { id } = req.params;
         
-        const { name, part_number, is_active } = req.body;
+        const { name, part_number, is_active, initial_stock, initial_rate } = req.body;
+        
+        console.log("UPDATE PART REQUEST BODY:", req.body);
 
         const dto: CreateUpdatePartDTO = {
             id: Number(req.params.id),
             name: req.body.name,
             part_number: req.body.part_number,
-            is_active: req.body.is_active
+            is_active: req.body.is_active,
         };
+        
+        if (initial_stock !== undefined && initial_stock !== null && initial_stock !== "") {
+            dto.initial_stock = Number(initial_stock);
+        }
+        
+        if (initial_rate !== undefined && initial_rate !== null && initial_rate !== "") {
+            dto.initial_rate = Number(initial_rate);
+        }
+        
+        console.log("UPDATE PART DTO:", dto);
 
         const validation = await validatePart(db, dto, true);
 
@@ -95,9 +153,63 @@ export const updatePart = async (req: Request, res: Response): Promise<void> => 
             return;
         }
 
-        const queryText = 'UPDATE inv.tbl_part SET uid = uuid_generate_v4(), name = $1, part_number = $2, is_active = $3, updated_by = $4, updated_at = NOW() WHERE id = $5 RETURNING *';
+        const currentStockQuery = await db.query('SELECT COALESCE(available_qty, 0) as available_qty, COALESCE(rate, 0) as rate FROM inv.vw_part_current_stock WHERE part_id = $1', [Number(id)]);
+        const currentStock = currentStockQuery.rows.length > 0 ? Number(currentStockQuery.rows[0].available_qty) : 0;
+        const currentRate = currentStockQuery.rows.length > 0 ? Number(currentStockQuery.rows[0].rate) : 0;
+        
+        const targetStock = dto.initial_stock !== undefined ? dto.initial_stock : currentStock;
+        const diff = targetStock - currentStock;
+        
+        const targetRate = dto.initial_rate !== undefined ? dto.initial_rate : currentRate;
+        const rateDiff = targetRate - currentRate;
+        
+        console.log("STOCK CALCULATION:", { currentStock, targetStock, diff, currentRate, targetRate, rateDiff });
 
-        const result = await db.query<PartRow>(queryText, [name, part_number, is_active, updated_by, Number(id)]);
+        let queryText = 'UPDATE inv.tbl_part SET uid = uuid_generate_v4(), name = $1, part_number = $2, is_active = $3, updated_by = $4, updated_at = NOW() WHERE id = $5 RETURNING *';
+        let params: any[] = [name, part_number, is_active, updated_by, Number(id)];
+
+        if (diff !== 0 || rateDiff !== 0) {
+            queryText = `
+            WITH cte_part_update AS (
+                UPDATE inv.tbl_part SET uid = uuid_generate_v4(), name = $1, part_number = $2, is_active = $3, updated_by = $4, updated_at = NOW() WHERE id = $5 RETURNING *
+            ),
+            cte_part_log AS (
+                INSERT INTO inv.tbl_part_log (
+                    uid, id, name, part_number, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                )
+                SELECT 
+                    uid, id, name, part_number, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                FROM cte_part_update
+            ),
+            cte_receipt_insert AS (
+                INSERT INTO inv.tbl_receipt (transaction_date, remarks, number, is_active, created_by, updated_by, service_center_id)
+                SELECT NOW(), 'Stock Adjustment via Part Edit', 'SYS-ADJ-STOCK-' || p.id, true, $4, $4, p.service_center_id
+                FROM cte_part_update p
+                RETURNING *
+            ),
+            cte_receipt_log AS (
+                INSERT INTO inv.tbl_receipt_log (uid, id, transaction_date, remarks, number, is_active, is_deleted, created_at, updated_at, created_by, updated_by)
+                SELECT uid, id, transaction_date, remarks, number, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                FROM cte_receipt_insert
+            ),
+            cte_detail_insert AS (
+                INSERT INTO inv.tbl_receipt_detail (receipt_id, receipt_uid, part_id, quantity, rate, total, created_by, updated_by)
+                SELECT r.id, r.uid, p.id, $6::numeric, $7::numeric, ($6::numeric * $7::numeric), $4, $4
+                FROM cte_receipt_insert r
+                CROSS JOIN cte_part_update p
+                RETURNING *
+            ),
+            cte_detail_log AS (
+                INSERT INTO inv.tbl_receipt_detail_log (uid, id, receipt_id, receipt_uid, part_id, quantity, rate, total, is_active, is_deleted, created_at, updated_at, created_by, updated_by)
+                SELECT uid, id, receipt_id, receipt_uid, part_id, quantity, rate, total, is_active, is_deleted, created_at, updated_at, created_by, updated_by
+                FROM cte_detail_insert
+            )
+            SELECT * FROM cte_part_update;
+            `;
+            params = [name, part_number, is_active, updated_by, Number(id), diff, (dto.initial_rate || 0)];
+        }
+
+        const result = await db.query<PartRow>(queryText, params);
     
         if (result.rows.length === 0){
             res.status(404).json({ success: false, message: 'User not found to update', error_code: "1" });
@@ -118,9 +230,9 @@ export const listPart = async (req: Request, res: Response): Promise<void> => {
         let tenantFilter = "";
         const queryParams: any[] = [];
         
-        if (user.user_type !== 'admin') {
+        if (user.user_type !== 'masteradmin') {
             tenantFilter = " AND service_center_id = $1 ";
-            queryParams.push(user.id);
+            queryParams.push(user.service_center_id);
         } else if (req.query.service_center_id) {
             tenantFilter = " AND service_center_id = $1 ";
             queryParams.push(Number(req.query.service_center_id));

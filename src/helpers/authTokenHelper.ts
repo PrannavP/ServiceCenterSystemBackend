@@ -11,9 +11,9 @@ if (!JWT_SECRET) {
 
 const JWT_EXPIRATION_TIME = 2 * 24 * 60 * 60;
 
-export const generateJWTToken = (userUUID: any, userType?: string) => {
+export const generateJWTToken = (userUUID: any, userType?: string, serviceCenterId?: number) => {
     return jwt.sign(
-        { id: userUUID, user_type: userType || 'user' },
+        { id: userUUID, user_type: userType || 'user', service_center_id: serviceCenterId },
         JWT_SECRET,
         { expiresIn: JWT_EXPIRATION_TIME }
     );
